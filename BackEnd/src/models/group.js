@@ -20,6 +20,13 @@ const participantSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+
+    // Canonical per-member contribution (paise) for refunds and audits
+    depositedAmountPaise: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
     depositCurrency: {
       type: String,
       default: "INR",
@@ -31,6 +38,11 @@ const participantSchema = new mongoose.Schema(
     depositTxn: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Transaction",
+    },
+
+    // Used by nightly job to track how long this participant has been in debt (negative balance)
+    negativeSince: {
+      type: Date,
     },
   },
   { _id: false },
@@ -77,6 +89,39 @@ const groupSchema = new mongoose.Schema(
       ref: "Wallet",
     },
 
+    // --- Unified Vault (paise integer) ---
+    // Total deposits into the shared vault across all members.
+    totalDepositedPaise: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    // Total deducted from vault to cover expenses (sum of poolCoveredAmountPaise of approved expenses).
+    totalVaultDeductedPaise: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    // Total approved expense amount (paise). This is not the same as vault deduction.
+    totalSpentPaise: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    // Convenience rupee mirror (kept in sync by helper)
+    totalDeposited: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    // userId -> total deposited (paise)
+    contributionMap: {
+      type: Map,
+      of: Number,
+      default: {},
+    },
+
     participants: {
       type: [participantSchema],
       default: [],
@@ -96,6 +141,23 @@ const groupSchema = new mongoose.Schema(
     finternetIntentId: {
       type: String,
       sparse: true,
+    },
+
+    // Razorpay Payment Pool Integration
+    razorpayOrderId: {
+      type: String,
+      sparse: true,
+      trim: true,
+    },
+    razorpayPaymentId: {
+      type: String,
+      sparse: true,
+      trim: true,
+    },
+    razorpaySignature: {
+      type: String,
+      sparse: true,
+      trim: true,
     },
 
     poolAmount: {

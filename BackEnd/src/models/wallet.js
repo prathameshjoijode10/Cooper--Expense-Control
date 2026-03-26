@@ -39,6 +39,12 @@ const walletSchema = new mongoose.Schema(
       default: 0,
     },
 
+    // Canonical balance in paise (integer math). Keep `balance` as rupee mirror.
+    balancePaise: {
+      type: Number,
+      default: 0,
+    },
+
     status: {
       type: String,
       enum: ["active", "locked", "closed"],

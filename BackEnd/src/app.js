@@ -1,8 +1,25 @@
-require("dotenv").config();
+const path = require("path");
+require("dotenv").config({ path: path.join(__dirname, "..", ".env") });
 
 // Debug: Check if env variables loaded
 console.log("=== ENV VARIABLES CHECK ===");
-console.log("FINTERNET_API_KEY:", process.env.FINTERNET_API_KEY);
+console.log(
+  "FINTERNET_API_KEY:",
+  process.env.FINTERNET_API_KEY ? "[set]" : "[missing]",
+);
+console.log(
+  "RAZORPAY_KEY_ID:",
+  process.env.RAZORPAY_KEY_ID ? "[set]" : "[missing]",
+);
+console.log(
+  "RAZORPAY_KEY_SECRET:",
+  process.env.RAZORPAY_KEY_SECRET ? "[set]" : "[missing]",
+);
+console.log(
+  "GROQ_API_KEY:",
+  process.env.GROQ_API_KEY ? "[set]" : "[missing]",
+);
+console.log("GROQ_MODEL:", process.env.GROQ_MODEL || "[default]");
 console.log("NODE_ENV:", process.env.NODE_ENV);
 console.log("PORT:", process.env.PORT);
 console.log("==========================");
@@ -12,6 +29,7 @@ const app = express();
 const connectDB = require("./config/databse");
 const cookieParser = require("cookie-parser");
 const cors = require("cors");
+const { startStagnantDebtPenaltyJob } = require("./jobs/stagnantDebtPenalty");
 app.use(express.json());
 app.use(cookieParser());
 // CORS: allow local dev origins and optional env override
@@ -40,10 +58,12 @@ app.get("/", (req, res) => {
 const authRouter = require("./routes/auth");
 const groupsRouter = require("./routes/groups");
 const poolsRouter = require("./routes/pools");
+const chatRouter = require("./routes/chat");
 
 app.use("/", authRouter);
 app.use("/groups", groupsRouter);
 app.use("/pools", poolsRouter);
+app.use("/chat", chatRouter);
 
 // connect DB then start server
 connectDB()
@@ -53,6 +73,12 @@ connectDB()
     const PORT = 7777;
     app.listen(PORT, () => {
       console.log(`Listening on port ${PORT}`);
+      try {
+        startStagnantDebtPenaltyJob();
+        console.log("Stagnant debt penalty job scheduled");
+      } catch (e) {
+        console.warn("Failed to start stagnant debt penalty job:", e?.message || e);
+      }
     });
   })
   .catch((err) => {

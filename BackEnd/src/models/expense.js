@@ -24,9 +24,36 @@ const expenseSchema = new mongoose.Schema(
       ref: "Group",
       required: true,
     },
+    title: {
+      type: String,
+      trim: true,
+      default: "",
+    },
     amount: {
       type: Number,
       required: true,
+    },
+
+    // Canonical amount in paise (integer)
+    amountPaise: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    // Portion of this expense that was automatically covered by the group pool
+    // (locking fund + topups) at the time the expense was created.
+    poolCoveredAmount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    // Canonical pool-covered portion in paise
+    poolCoveredAmountPaise: {
+      type: Number,
+      default: 0,
+      min: 0,
     },
     currency: {
       type: String,

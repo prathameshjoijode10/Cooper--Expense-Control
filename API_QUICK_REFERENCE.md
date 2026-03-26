@@ -264,9 +264,8 @@ POST   /api/groups/join                     → Join group by ID
 ### Payment Intent & Contributions
 
 ```
-POST   /api/groups/:groupId/create-payment-intent   → Create shared pool intent
-POST   /api/groups/:groupId/contribute              → Register contribution
-POST   /api/groups/:groupId/verify-pool             → Check pool funding status
+POST   /groups/:groupId/create-payment-intent       → Create Razorpay order (amount derived from group)
+POST   /groups/:groupId/verify-payment              → Verify Razorpay signature + mark pool funded
 ```
 
 ### Milestones
@@ -275,6 +274,7 @@ POST   /api/groups/:groupId/verify-pool             → Check pool funding statu
 POST   /api/groups/:groupId/create-milestone        → Create milestone breakdown
 POST   /api/groups/:groupId/release-milestone       → Release funds from milestone
 ```
+
 
 ---
 
@@ -406,6 +406,7 @@ export default function GroupPage({ groupId }) {
     releasedAt: Date
   }]
 }
+
 ```
 
 ---

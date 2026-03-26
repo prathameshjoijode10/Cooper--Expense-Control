@@ -46,6 +46,7 @@ export default function ScanReceiptModal({ open, onClose, groupId, groupCurrency
       setLoading(true);
       setError('');
       const payload = {
+        title: form.category || form.merchantName || '',
         amount: Number(form.amount || 0),
         currency: groupCurrency || 'INR',
         splitMethod: 'equal',

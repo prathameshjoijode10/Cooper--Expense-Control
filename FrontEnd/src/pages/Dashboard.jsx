@@ -24,6 +24,7 @@ import Sidebar from '../components/Sidebar';
 import CreateGroupModal from '../components/CreateGroupModal';
 import InviteQRModal from '../components/InviteQRModal';
 import JoinGroupModal from '../components/JoinGroupModal';
+import Chatbot from "../components/Chatbot";
 
 // Animation variants for Framer Motion
 const containerVariants = {
@@ -286,6 +287,9 @@ export default function Dashboard() {
                     <li key={i} className="flex items-center justify-between border border-slate-100 rounded-xl p-3">
                       <div>
                         <div className="text-sm font-semibold text-slate-800">{r.groupName}</div>
+                        {r.expenseTitle && (
+                          <div className="text-xs text-slate-500">{r.expenseTitle}</div>
+                        )}
                         <div className="text-xs text-slate-500">{r.date.toLocaleDateString()} {r.currency || 'INR'}</div>
                       </div>
                       <div className="text-sm font-bold text-emerald-700">₹{Number(r.amount || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
@@ -294,6 +298,12 @@ export default function Dashboard() {
                 </ul>
               )}
             </motion.div>
+
+            <Chatbot
+              title="Assistant"
+              endpoint="/chat/general"
+              placeholder="Ask about your expenses across groups…"
+            />
           </motion.div>
         </div>
       </motion.main>

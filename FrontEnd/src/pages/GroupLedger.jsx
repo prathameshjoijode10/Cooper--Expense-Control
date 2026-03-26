@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useState, useRef } from "react";
 import { useParams } from "react-router-dom";
+import { useSelector } from "react-redux";
 import axios from "axios";
 import { motion, AnimatePresence } from "framer-motion";
 import gsap from "gsap";
+import { QRCodeCanvas } from "qrcode.react";
 import {
   FaMoneyBillWave,
   FaUsers,
@@ -10,12 +12,10 @@ import {
   FaReceipt,
   FaCheckCircle,
   FaWallet,
-  FaLightbulb,
   FaShieldAlt,
 } from "react-icons/fa";
-import GroupPaymentFlow from "../components/GroupPaymentFlow";
 import ScanReceiptModal from "../components/ScanReceiptModal";
-import PoolManagement from "../components/PoolManagement";
+import Chatbot from "../components/Chatbot";
 
 // --- Animation Variants ---
 const containerVar = {
@@ -43,30 +43,64 @@ const _motion = motion;
 
 export default function GroupLedger() {
   const { groupId } = useParams();
+  const currentUser = useSelector((state) => state.auth.user);
   const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:7777";
+  const UPI_VPA = import.meta.env.VITE_UPI_VPA || "test@upi";
+  const PAYEE = import.meta.env.VITE_UPI_PAYEE_NAME || "Group Admin";
 
   // State
   const [group, setGroup] = useState(null);
   const [expenses, setExpenses] = useState([]);
   const [balances, setBalances] = useState([]);
   const [settlements, setSettlements] = useState([]);
+  const [refundSettlement, setRefundSettlement] = useState(null);
+  const [lockingBreakdown, setLockingBreakdown] = useState([]);
+  const [topupLoading, setTopupLoading] = useState(false);
+  const [topupError, setTopupError] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
   // Form State
   const [splitMethod, setSplitMethod] = useState("equal");
+  const [title, setTitle] = useState("");
   const [amount, setAmount] = useState("");
   const [currency, setCurrency] = useState("INR");
   const [inputSplits, setInputSplits] = useState([]);
+  const [proofFile, setProofFile] = useState(null);
   const [activeTab, setActiveTab] = useState("expenses");
   const [showScan, setShowScan] = useState(false);
 
   // Refs for GSAP
   const submitBtnRef = useRef(null);
   const balanceRefs = useRef([]);
-  const infoCardRef = useRef(null);
 
   const participants = useMemo(() => group?.participants || [], [group]);
+
+  const isAdmin = useMemo(() => {
+    const uid = currentUser?._id;
+    const adminId = group?.admin;
+    if (!uid || !adminId) return false;
+    return String(uid) === String(adminId);
+  }, [currentUser, group]);
+
+  const isLockingFundExhausted = useMemo(() => {
+    const remaining = Number(group?.totals?.remaining ?? 0);
+    const deposited = Number(group?.totals?.deposited ?? 0);
+    return deposited > 0 && remaining <= 0;
+  }, [group]);
+
+  const topupAmount = useMemo(() => {
+    const perPerson = Number(group?.depositAmountPerPerson || 0);
+    return Number.isFinite(perPerson) && perPerson > 0 ? perPerson : 0;
+  }, [group]);
+
+  const upiTopupUri = useMemo(() => {
+    const am = Number.isFinite(topupAmount) ? topupAmount.toFixed(2) : "0.00";
+    const note = group?._id ? `Topup ${group.name}` : "Topup";
+    return `upi://pay?pa=${encodeURIComponent(UPI_VPA)}&pn=${encodeURIComponent(
+      PAYEE,
+    )}&am=${encodeURIComponent(am)}&cu=INR&tn=${encodeURIComponent(note)}`;
+  }, [UPI_VPA, PAYEE, topupAmount, group]);
 
   // --- Data Loading ---
   const loadAll = async () => {
@@ -88,6 +122,26 @@ export default function GroupLedger() {
       setSettlements(bRes.data?.settlements || []);
       setCurrency(gRes.data?.group?.currency || "INR");
 
+      try {
+        const lfRes = await axios.get(
+          `${API_BASE}/groups/${groupId}/locking-fund-breakdown`,
+          { withCredentials: true },
+        );
+        setLockingBreakdown(lfRes.data?.breakdown || []);
+      } catch {
+        setLockingBreakdown([]);
+      }
+
+      // Refunds are created when the group is finalized
+      try {
+        const rRes = await axios.get(`${API_BASE}/groups/${groupId}/refunds`, {
+          withCredentials: true,
+        });
+        setRefundSettlement(rRes.data?.settlement || null);
+      } catch {
+        setRefundSettlement(null);
+      }
+
       const fetchedParticipants = gRes.data?.group?.participants || [];
       setInputSplits(
         fetchedParticipants.map((p) => ({
@@ -102,6 +156,24 @@ export default function GroupLedger() {
       setError(e?.response?.data?.message || "Failed to load group");
     } finally {
       setLoading(false);
+    }
+  };
+
+  const markTopupPaid = async () => {
+    if (!topupAmount) return;
+    setTopupLoading(true);
+    setTopupError("");
+    try {
+      await axios.post(
+        `${API_BASE}/groups/${groupId}/mock-upi-topup`,
+        { amount: topupAmount },
+        { withCredentials: true },
+      );
+      await loadAll();
+    } catch (e) {
+      setTopupError(e?.response?.data?.message || "Failed to record topup");
+    } finally {
+      setTopupLoading(false);
     }
   };
 
@@ -130,16 +202,7 @@ export default function GroupLedger() {
     });
   }, [balances]);
 
-  // --- GSAP Info Card Pop-in on Payment Tab ---
-  useEffect(() => {
-    if (activeTab === "payment" && infoCardRef.current) {
-      gsap.fromTo(
-        infoCardRef.current,
-        { opacity: 0, scale: 0.98, y: 10 },
-        { opacity: 1, scale: 1, y: 0, duration: 0.3, ease: "power2.out" },
-      );
-    }
-  }, [activeTab]);
+  // (Payment Pool tab removed)
 
   // --- Form Submission ---
   const onSubmit = async (e) => {
@@ -158,8 +221,16 @@ export default function GroupLedger() {
     }
 
     try {
+      const amountNum = Number(amount);
+      const needsProof = !isAdmin && Number.isFinite(amountNum) && amountNum > 1000;
+      if (needsProof && !proofFile) {
+        setError("Image proof is required for expenses over 1000");
+        return;
+      }
+
       const payload = {
-        amount: Number(amount),
+        title,
+        amount: amountNum,
         currency,
         splitMethod,
         splits: inputSplits
@@ -173,26 +244,72 @@ export default function GroupLedger() {
               splitMethod === "shares" ? Number(s.shares || 0) : undefined,
           })),
       };
-      const res = await axios.post(
-        `${API_BASE}/groups/${groupId}/expenses`,
-        payload,
-        { withCredentials: true },
-      );
 
-      setExpenses((prev) => [res.data?.expense, ...prev]);
+      if (needsProof) {
+        const form = new FormData();
+        form.append("title", payload.title);
+        form.append("amount", String(payload.amount));
+        form.append("currency", payload.currency);
+        form.append("splitMethod", payload.splitMethod);
+        form.append("splits", JSON.stringify(payload.splits));
+        form.append("proof", proofFile);
 
-      // Refresh balances
-      const bRes = await axios.get(`${API_BASE}/groups/${groupId}/balances`, {
-        withCredentials: true,
-      });
-      setBalances(bRes.data?.balances || []);
-      setSettlements(bRes.data?.settlements || []);
+        await axios.post(`${API_BASE}/groups/${groupId}/expenses-with-proof`, form, {
+          withCredentials: true,
+        });
+      } else {
+        await axios.post(`${API_BASE}/groups/${groupId}/expenses`, payload, {
+          withCredentials: true,
+        });
+      }
+
+      // Reload to reflect locking fund deduction for approved expenses,
+      // or show the new pending expense awaiting admin approval.
+      await loadAll();
 
       // Reset Form
+      setTitle("");
       setAmount("");
       setSplitMethod("equal");
+      setProofFile(null);
     } catch (e) {
       setError(e?.response?.data?.message || "Failed to add expense");
+    }
+  };
+
+  const [approvalLoadingId, setApprovalLoadingId] = useState(null);
+
+  const approveExpense = async (expenseId) => {
+    setApprovalLoadingId(`approve:${expenseId}`);
+    setError("");
+    try {
+      await axios.post(
+        `${API_BASE}/groups/${groupId}/expenses/${expenseId}/approve`,
+        {},
+        { withCredentials: true },
+      );
+      await loadAll();
+    } catch (e) {
+      setError(e?.response?.data?.message || "Failed to approve expense");
+    } finally {
+      setApprovalLoadingId(null);
+    }
+  };
+
+  const rejectExpense = async (expenseId) => {
+    setApprovalLoadingId(`reject:${expenseId}`);
+    setError("");
+    try {
+      await axios.post(
+        `${API_BASE}/groups/${groupId}/expenses/${expenseId}/reject`,
+        {},
+        { withCredentials: true },
+      );
+      await loadAll();
+    } catch (e) {
+      setError(e?.response?.data?.message || "Failed to reject expense");
+    } finally {
+      setApprovalLoadingId(null);
     }
   };
 
@@ -319,16 +436,6 @@ export default function GroupLedger() {
               >
                 <FaReceipt className="inline mr-2" /> Expenses
               </button>
-              <button
-                onClick={() => setActiveTab("payment")}
-                className={`px-4 py-3 font-semibold transition-all border-b-2 ${
-                  activeTab === "payment"
-                    ? "border-emerald-500 text-emerald-600"
-                    : "border-transparent text-slate-500 hover:text-slate-700"
-                }`}
-              >
-                <FaMoneyBillWave className="inline mr-2" /> Payment Pool
-              </button>
             </motion.div>
 
             {/* --- EXPENSES TAB (UNCHANGED) --- */}
@@ -364,6 +471,22 @@ export default function GroupLedger() {
 
                       <form onSubmit={onSubmit} className="space-y-4">
                         <div className="grid md:grid-cols-3 gap-4">
+                          {/* Title */}
+                          <div className="form-control md:col-span-3">
+                            <label className="label">
+                              <span className="label-text font-semibold">
+                                Expense Type/Name
+                              </span>
+                            </label>
+                            <input
+                              type="text"
+                              className="input input-bordered w-full bg-white border-slate-300"
+                              placeholder="e.g., Dinner, Taxi, Hotel"
+                              value={title}
+                              onChange={(e) => setTitle(e.target.value)}
+                            />
+                          </div>
+
                           {/* Amount */}
                           <div className="form-control">
                             <label className="label">
@@ -385,6 +508,29 @@ export default function GroupLedger() {
                               />
                             </div>
                           </div>
+
+                          {/* Proof (required for member expenses > 1000) */}
+                          {!isAdmin && Number(amount) > 1000 && (
+                            <div className="form-control md:col-span-3">
+                              <label className="label">
+                                <span className="label-text font-semibold">
+                                  Upload Proof (Required)
+                                </span>
+                              </label>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                className="file-input file-input-bordered w-full bg-white border-slate-300"
+                                onChange={(e) => setProofFile(e.target.files?.[0] || null)}
+                                required
+                              />
+                              <label className="label">
+                                <span className="label-text-alt text-slate-500">
+                                  For member-added expenses over 1000, an image proof is mandatory.
+                                </span>
+                              </label>
+                            </div>
+                          )}
 
                           {/* Currency */}
                           <div className="form-control">
@@ -478,15 +624,79 @@ export default function GroupLedger() {
                                   <FaMoneyBillWave />
                                 </div>
                                 <div>
+                                  {exp.title && (
+                                    <div className="text-sm font-semibold text-slate-700">
+                                      {exp.title}
+                                    </div>
+                                  )}
+                                  {exp.paidBy && (
+                                    <div className="text-xs text-slate-500">
+                                      Added by{" "}
+                                      {typeof exp.paidBy === "object"
+                                        ? `${exp.paidBy.firstName || "Member"} ${exp.paidBy.lastName || ""}`.trim()
+                                        : "Member"}
+                                    </div>
+                                  )}
                                   <div className="font-bold text-slate-800 text-lg">
                                     {exp.amount}{" "}
                                     <span className="text-sm font-normal text-slate-500">
                                       {exp.currency}
                                     </span>
                                   </div>
+                                  <div className="flex flex-wrap items-center gap-2 mt-1">
+                                    {exp.status && (
+                                      <span
+                                        className={`text-[10px] uppercase tracking-wider px-2 py-0.5 rounded-full border ${
+                                          exp.status === "approved"
+                                            ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                            : exp.status === "pending"
+                                              ? "bg-amber-50 text-amber-700 border-amber-200"
+                                              : "bg-slate-100 text-slate-600 border-slate-200"
+                                        }`}
+                                      >
+                                        {exp.status}
+                                      </span>
+                                    )}
+                                    {Number(exp.poolCoveredAmount || 0) > 0 && (
+                                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-700">
+                                        Covered by locking fund: {Number(exp.poolCoveredAmount).toFixed(2)}
+                                      </span>
+                                    )}
+                                  </div>
                                   <div className="text-xs font-medium uppercase tracking-wider text-slate-400 bg-white px-2 py-0.5 rounded-full inline-block border border-slate-200 mt-1">
                                     {exp.splitMethod}
                                   </div>
+
+                                  {isAdmin && exp.status === "pending" && (
+                                    <div className="mt-2 flex items-center gap-2">
+                                      <button
+                                        type="button"
+                                        className="btn btn-xs bg-emerald-500 hover:bg-emerald-600 text-white border-none"
+                                        onClick={() => approveExpense(exp._id)}
+                                        disabled={
+                                          approvalLoadingId === `approve:${exp._id}` ||
+                                          approvalLoadingId === `reject:${exp._id}`
+                                        }
+                                      >
+                                        {approvalLoadingId === `approve:${exp._id}`
+                                          ? "Approving…"
+                                          : "Approve"}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="btn btn-xs bg-slate-200 hover:bg-slate-300 text-slate-800 border-none"
+                                        onClick={() => rejectExpense(exp._id)}
+                                        disabled={
+                                          approvalLoadingId === `approve:${exp._id}` ||
+                                          approvalLoadingId === `reject:${exp._id}`
+                                        }
+                                      >
+                                        {approvalLoadingId === `reject:${exp._id}`
+                                          ? "Rejecting…"
+                                          : "Reject"}
+                                      </button>
+                                    </div>
+                                  )}
                                 </div>
                               </div>
                               <div className="text-right">
@@ -515,6 +725,153 @@ export default function GroupLedger() {
 
                 {/* RIGHT COLUMN: BALANCES & SETTLEMENTS */}
                 <div className="space-y-8">
+                  {/* Locking Fund Totals */}
+                  <motion.div
+                    variants={itemVar}
+                    className="card bg-white shadow border border-slate-100"
+                  >
+                    <div className="card-body">
+                      <h3 className="font-bold text-sm text-slate-500 uppercase tracking-wider mb-2">
+                        Locking Fund
+                      </h3>
+                      <div className="grid grid-cols-3 gap-3 text-sm">
+                        <div className="p-3 rounded bg-slate-50 border border-slate-100">
+                          <div className="text-xs text-slate-500">Deposited</div>
+                          <div className="font-semibold text-slate-800">
+                            {Number(group?.totals?.deposited ?? 0).toFixed(2)} {currency}
+                          </div>
+                        </div>
+                        <div className="p-3 rounded bg-slate-50 border border-slate-100">
+                          <div className="text-xs text-slate-500">Spent</div>
+                          <div className="font-semibold text-slate-800">
+                            {Number(group?.totals?.spent ?? 0).toFixed(2)} {currency}
+                          </div>
+                        </div>
+                        <div className="p-3 rounded bg-slate-50 border border-slate-100">
+                          <div className="text-xs text-slate-500">Remaining</div>
+                          <div className="font-semibold text-slate-800">
+                            {Number(group?.totals?.remaining ?? 0).toFixed(2)} {currency}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="text-xs text-slate-500 mt-2">
+                        If a member (not admin) adds an expense, it stays pending until approved.
+                      </div>
+
+                      {lockingBreakdown.length > 0 && (
+                        <div className="mt-4">
+                          <div className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">
+                            Member Breakdown
+                          </div>
+                          <div className="space-y-2">
+                            {lockingBreakdown.map((m) => {
+                              const uid = m.user?._id || m.user;
+                              const name =
+                                m.displayName ||
+                                (typeof m.user === "object"
+                                  ? `${m.user.firstName || "Member"} ${m.user.lastName || ""}`.trim()
+                                  : "Member");
+                              return (
+                                <div
+                                  key={uid}
+                                  className="flex items-center justify-between p-2 rounded bg-slate-50 border border-slate-100"
+                                >
+                                  <div className="text-sm text-slate-700">{name}</div>
+                                  <div className="text-xs text-slate-600 flex items-center gap-3">
+                                    <span>
+                                      Contributed: {Number(m.contributed || 0).toFixed(2)}
+                                    </span>
+                                    <span>
+                                      Used: {Number(m.used || 0).toFixed(2)}
+                                    </span>
+                                    <span className="font-semibold text-slate-800">
+                                      Remaining: {Number(m.remaining || 0).toFixed(2)}
+                                    </span>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </motion.div>
+
+                  <Chatbot
+                    title="Group Assistant"
+                    endpoint={`/chat/group/${groupId}`}
+                    placeholder="Ask about this group's expenses…"
+                  />
+
+                  {/* Extra Payment (only after locking fund exhausted) */}
+                  {isLockingFundExhausted && topupAmount > 0 && (
+                    <motion.div
+                      variants={itemVar}
+                      className="card bg-white shadow border border-slate-100"
+                    >
+                      <div className="card-body">
+                        <h3 className="font-bold text-sm text-slate-500 uppercase tracking-wider mb-2">
+                          Extra Payment
+                        </h3>
+                        <div className="text-sm text-slate-700 mb-3">
+                          Locking fund is finished. You can add extra funds.
+                        </div>
+                        <div className="flex flex-col items-center gap-3">
+                          <div className="text-xs text-slate-500">
+                            Amount: {topupAmount.toFixed(2)} {currency}
+                          </div>
+                          <div className="rounded border border-slate-200 p-2 bg-white">
+                            <QRCodeCanvas value={upiTopupUri} size={220} />
+                          </div>
+                          {topupError && (
+                            <div className="text-xs text-red-600">{topupError}</div>
+                          )}
+                          <button
+                            className="btn btn-primary bg-emerald-500 border-none text-white"
+                            onClick={markTopupPaid}
+                            disabled={topupLoading}
+                          >
+                            {topupLoading ? "Marking…" : "Paid via UPI"}
+                          </button>
+                        </div>
+                      </div>
+                    </motion.div>
+                  )}
+
+                  {/* Refunds */}
+                  {refundSettlement?.perUser?.length > 0 && (
+                    <motion.div
+                      variants={itemVar}
+                      className="card bg-white shadow border border-slate-100"
+                    >
+                      <div className="card-body">
+                        <h3 className="font-bold text-sm text-slate-500 uppercase tracking-wider mb-2">
+                          Refunds
+                        </h3>
+                        <div className="text-sm text-slate-700 mb-3">
+                          Remaining locking fund should be refunded as:
+                        </div>
+                        <div className="space-y-2">
+                          {refundSettlement.perUser.map((r, idx) => (
+                            <div
+                              key={idx}
+                              className="flex items-center justify-between p-2 bg-slate-50 rounded border border-slate-100"
+                            >
+                              <div className="text-sm text-slate-700">
+                                {(r.user?.firstName || "User") +
+                                  " " +
+                                  (r.user?.lastName || "")}
+                              </div>
+                              <div className="text-sm font-semibold text-slate-800">
+                                {r.amount} {r.currency || currency}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </motion.div>
+                  )}
+
                   {/* Balances Card */}
                   <motion.div
                     variants={itemVar}
@@ -650,60 +1007,6 @@ export default function GroupLedger() {
               </motion.div>
             )}
 
-            {/* --- PAYMENT POOL TAB (UPDATED) --- */}
-            {activeTab === "payment" && (
-              <motion.div
-                initial={{ opacity: 0, y: 20 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -20 }}
-                className="space-y-8"
-              >
-                {/* Payment Flow Section */}
-                <div className="grid md:grid-cols-3 gap-8">
-                  {/* LEFT: Payment Flow Component */}
-                  <motion.div
-                    className="md:col-span-2"
-                    initial={{ opacity: 0, y: 10 }}
-                    animate={{ opacity: 1, y: 0 }}
-                  >
-                    <GroupPaymentFlow groupId={groupId} />
-                  </motion.div>
-
-                  <motion.div
-                    variants={itemVar}
-                    ref={infoCardRef}
-                    className="card bg-gradient-to-br from-emerald-50 to-white border border-emerald-200 shadow-lg"
-                  >
-                    <div className="card-body">
-                      <h3 className="card-title text-emerald-900 mb-4 flex items-center gap-2">
-                        <FaLightbulb className="text-emerald-600" /> How It Works
-                      </h3>
-                      <ul className="space-y-3">
-                        {[
-                          "Set total pool amount & number of participants",
-                          "Create payment intent on blockchain",
-                          "Share payment URL with all members",
-                          "Create milestones for fund release",
-                          "Complete milestones to distribute funds",
-                        ].map((t, i) => (
-                          <InfoItem key={i} index={i} text={t} />
-                        ))}
-                      </ul>
-                    </div>
-                  </motion.div>
-                </div>
-
-                {/* Pool Management Section */}
-                <motion.div
-                  initial={{ opacity: 0, y: 20 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ delay: 0.2 }}
-                >
-                  <PoolManagement groupId={groupId} />
-                </motion.div>
-              </motion.div>
-            )}
-
             {/* OCR Scan Modal */}
             <ScanReceiptModal
               open={showScan}
@@ -719,36 +1022,5 @@ export default function GroupLedger() {
         )}
       </div>
     </div>
-  );
-}
-
-// --- Helper Component for GSAP Animation on List Items ---
-function InfoItem({ index, text }) {
-  const itemRef = useRef(null);
-
-  // Simple GSAP hover effect
-  const handleMouseEnter = () => {
-    gsap.to(itemRef.current, { x: 5, color: "#059669", duration: 0.2 }); // #059669 is emerald-600
-  };
-
-  const handleMouseLeave = () => {
-    gsap.to(itemRef.current, { x: 0, color: "#1e293b", duration: 0.2 }); // #1e293b is slate-800
-  };
-
-  return (
-    <motion.li
-      ref={itemRef}
-      initial={{ opacity: 0, x: -10 }}
-      animate={{ opacity: 1, x: 0 }}
-      transition={{ delay: index * 0.1 }}
-      className="flex gap-3 text-sm text-slate-800 cursor-default"
-      onMouseEnter={handleMouseEnter}
-      onMouseLeave={handleMouseLeave}
-    >
-      <span className="flex-shrink-0 font-bold text-emerald-500 bg-emerald-50 w-6 h-6 rounded-full flex items-center justify-center text-xs border border-emerald-100">
-        {index + 1}
-      </span>
-      <span className="leading-relaxed pt-0.5">{text}</span>
-    </motion.li>
   );
 }

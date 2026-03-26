@@ -4,12 +4,12 @@ const transactionSchema = new mongoose.Schema(
   {
     type: {
       type: String,
-      enum: ["deposit", "transfer", "spend", "settlement", "refund"],
+      enum: ["deposit", "transfer", "spend", "settlement", "refund", "penalty"],
       required: true,
     },
     module: {
       type: String,
-      enum: ["fund_locking", "payment", "settlement", "refund"],
+      enum: ["fund_locking", "payment", "settlement", "refund", "penalty"],
       required: true,
     },
     fromWallet: {
